@@ -22,6 +22,7 @@ final class Session {
     var novels = LibraryStore.list()
     let activity = PlayActivity()
     var importStatus: String?
+    var importMeter: ImportMeter?
     var hiddenLibraryOpen = false
     var isImporting = false
     var message: String?
@@ -128,7 +129,7 @@ final class Session {
             } catch {
                 message = error.localizedDescription
             }
-            novels = LibraryStore.list()
+            refresh(game)
             window.makeKeyAndVisible()
             findCoverIfVerified(for: game.id)
         }
@@ -177,10 +178,23 @@ final class Session {
         }
     }
 
+    private func upsert(_ game: Novel) {
+        if let index = novels.firstIndex(where: { $0.id == game.id }) {
+            novels[index] = game
+        } else {
+            novels.append(game)
+        }
+    }
+
+    private func refresh(_ game: Novel) {
+        if let updated = LibraryStore.reload(game) { upsert(updated) }
+        else { novels = LibraryStore.list() }
+    }
+
     func update(_ novel: Novel) {
         do {
             try LibraryStore.update(novel)
-            novels = LibraryStore.list()
+            upsert(novel)
         } catch {
             message = error.localizedDescription
         }
@@ -200,12 +214,15 @@ final class Session {
         isImporting = true
         importStatus = "Preparing game…"
         Task {
-            defer { importStatus = nil }
+            defer { importMeter = nil; importStatus = nil }
             do {
                 if let source {
+                    let meter = ImportMeter()
+                    importMeter = meter
                     let plan = try await Task.detached(priority: .userInitiated) {
-                        try LibraryStore.prepareImport(source)
+                        try LibraryStore.prepareImport(source, meter: meter)
                     }.value
+                    importMeter = nil
                     if plan.matchingGames.contains(where: { $0.requiresAuthentication }) {
                         guard await authenticate("Review an import matching a protected game.") else {
                             LibraryStore.discardImport(plan)
@@ -222,7 +239,7 @@ final class Session {
                     let installed = try await Task.detached(priority: .userInitiated) {
                         try LibraryStore.installDemo()
                     }.value
-                    novels = LibraryStore.list()
+                    upsert(installed)
                     isImporting = false
                     findCoverIfVerified(for: installed.id)
                 }
@@ -257,7 +274,8 @@ final class Session {
                 defer { LibraryStore.discardImport(plan) }
                 return try LibraryStore.finishImport(plan, choice: choice)
             }.value
-            novels = LibraryStore.list()
+            CoverCache.shared.invalidate(installed.cover)
+            upsert(installed)
             isImporting = false
             if case .update = choice, !LibraryStore.installedMods(for: installed).isEmpty {
                 updatedGameWithMods = installed
@@ -287,20 +305,29 @@ final class Session {
     func setCover(_ data: Data?, for novel: Novel) throws {
         let current = novels.first { $0.id == novel.id } ?? novel
         try LibraryStore.setCover(data, for: current)
-        novels = LibraryStore.list()
+        refresh(current)
+        CoverCache.shared.invalidate(novels.first { $0.id == current.id }?.cover)
     }
 
     func rename(_ novel: Novel, to name: String) {
-        do { try LibraryStore.rename(novel, to: name) }
-        catch { message = error.localizedDescription }
-        novels = LibraryStore.list()
+        do {
+            let renamed = try LibraryStore.rename(novel, to: name)
+            CoverCache.shared.invalidate(renamed.cover)
+            upsert(renamed)
+        }
+        catch {
+            // A partially completed rename can move the directory.
+            novels = LibraryStore.list()
+            message = error.localizedDescription
+        }
     }
 
     func delete(_ novel: Novel, keepingSaves: Bool) {
         do {
             try LibraryStore.delete(novel, keepingSaves: keepingSaves)
-            novels = LibraryStore.list()
+            novels.removeAll { $0.id == novel.id }
         } catch {
+            novels = LibraryStore.list()
             message = error.localizedDescription
         }
     }
@@ -319,8 +346,13 @@ final class Session {
         let request = novel.root.appending(path: ".renios-layout-request")
         if FileManager.default.fileExists(atPath: request.path) { try FileManager.default.removeItem(at: request) }
         let overlay = makeGameOverlay(novel: novel, request: request)
+        let previousIdleSetting = UIApplication.shared.isIdleTimerDisabled
+        if UserDefaults.standard.bool(forKey: "stayAwake") {
+            UIApplication.shared.isIdleTimerDisabled = true
+        }
         activity.begin(novel)
         defer {
+            UIApplication.shared.isIdleTimerDisabled = previousIdleSetting
             activity.finish()
             overlay.isHidden = true
             for suffix in ["", ".reply", ".reply.tmp"] {
@@ -365,7 +397,7 @@ final class Session {
             guard let self, var game = novels.first(where: { $0.id == novel.id }) else { throw CocoaError(.fileNoSuchFile) }
             game.layoutProfile = profile
             try LibraryStore.update(game)
-            novels = LibraryStore.list()
+            upsert(game)
             try Data(game.effectiveLayout.utf8).write(to: request, options: .atomic)
         }
         overlay.rootViewController = controls
@@ -388,6 +420,27 @@ private final class TouchThroughWindow: UIWindow {
     }
 }
 
+enum ControlPositions {
+    static func key(_ tag: Int, _ orientation: String = "") -> String {
+        let base = tag == 0 ? "playbackControlsPosition" : "controlPosition-\(tag)"
+        return orientation.isEmpty ? base : base + "." + orientation
+    }
+
+    static func point(_ tag: Int, _ orientation: String) -> CGPoint? {
+        let defaults = UserDefaults.standard
+        // Existing installations keep the shared point until moved in this orientation.
+        guard let pair = (defaults.array(forKey: key(tag, orientation)) ?? defaults.array(forKey: key(tag))) as? [Double],
+              pair.count == 2, pair.allSatisfy({ $0.isFinite && (0...1).contains($0) }) else { return nil }
+        return CGPoint(x: pair[0], y: pair[1])
+    }
+
+    static func reset() {
+        for orientation in ["", "portrait", "landscape"] {
+            for tag in 0...8 { UserDefaults.standard.removeObject(forKey: key(tag, orientation)) }
+        }
+    }
+}
+
 @MainActor
 private final class PlaybackControlsController: UIViewController {
     var currentLayout = "auto"
@@ -403,19 +456,41 @@ private final class PlaybackControlsController: UIViewController {
     private var expanded = false
     private var dragOrigin = CGPoint.zero
     private var dock = CGPoint(x: 1, y: 0)
+    private var orientationKey = ""
+    private var hideTask: Task<Void, Never>?
+    private let autoHide = UserDefaults.standard.bool(forKey: "autoHideControls")
+
+    @objc private func scheduleHide() {
+        hideTask?.cancel()
+        guard autoHide, expanded || !toolsHandle.isHidden else { return }
+        hideTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard let self, view.window != nil, !UIAccessibility.isVoiceOverRunning else { return }
+            let interacting = ([handle, toolsHandle] + independentButtons).contains { button in
+                button.isTracking || button.gestureRecognizers?.contains(where: { $0.state == .changed }) == true
+            }
+            if presentedViewController != nil || interacting {
+                scheduleHide()
+                return
+            }
+            toolsHandle.isHidden = true
+            setExpanded(false)
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        scheduleHide()
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .clear
-        if let saved = UserDefaults.standard.array(forKey: "playbackControlsPosition") as? [Double],
-           saved.count == 2, saved.allSatisfy({ $0.isFinite && (0...1).contains($0) }) {
-            dock = CGPoint(x: saved[0], y: saved[1])
-        }
-
         handle.configuration = configuration("ellipsis")
         handle.accessibilityLabel = "Show Game Controls"
         handle.addAction(UIAction { [weak self] _ in
             guard let self else { return }
+            toolsHandle.isHidden = UserDefaults.standard.bool(forKey: "hidePlaybackControl-8")
             setExpanded(!expanded)
         }, for: .touchUpInside)
         view.addSubview(handle)
@@ -434,10 +509,6 @@ private final class PlaybackControlsController: UIViewController {
             guard !UserDefaults.standard.bool(forKey: "hidePlaybackControl-" + String(key)) else { continue }
             let item = button(title, symbol, tint: key == 5 ? .systemOrange : .white, action: action)
             item.tag = key
-            let values = UserDefaults.standard.array(forKey: "controlPosition-" + String(key)) as? [Double]
-            if let values, values.count == 2, values.allSatisfy({ $0.isFinite && (0...1).contains($0) }) {
-                independentPositions[key] = CGPoint(x: values[0], y: values[1])
-            }
             independentButtons.append(item)
             view.addSubview(item)
             item.addGestureRecognizer(UIPanGestureRecognizer(target: self, action:
@@ -450,9 +521,8 @@ private final class PlaybackControlsController: UIViewController {
         toolsHandle.alpha = controlsOpacity
         toolsHandle.addAction(UIAction { [weak self] _ in self?.openTools("tools") }, for: .touchUpInside)
         toolsHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(dragIndependent(_:))))
-        if let saved = UserDefaults.standard.array(forKey: "controlPosition-8") as? [Double],
-           saved.count == 2, saved.allSatisfy({ $0.isFinite && (0...1).contains($0) }) {
-            independentPositions[8] = CGPoint(x: saved[0], y: saved[1])
+        for item in independentButtons + [toolsHandle] {
+            item.addTarget(self, action: #selector(scheduleHide), for: [.touchDown, .touchUpInside, .touchUpOutside])
         }
         view.addSubview(toolsHandle)
         view.bringSubviewToFront(handle)
@@ -531,6 +601,12 @@ private final class PlaybackControlsController: UIViewController {
     private func positionControls() {
         let bounds = available
         guard bounds.width >= 44, bounds.height >= 44 else { return }
+        let key = bounds.width > bounds.height ? "landscape" : "portrait"
+        if orientationKey != key {
+            orientationKey = key
+            dock = ControlPositions.point(0, key) ?? CGPoint(x: 1, y: 0)
+            for tag in 1...8 { independentPositions[tag] = ControlPositions.point(tag, key) }
+        }
         let width = bounds.width - 44
         let height = bounds.height - 44
         let origin = CGPoint(x: bounds.minX + 22 + width * dock.x, y: bounds.minY + 22 + height * dock.y)
@@ -564,6 +640,7 @@ private final class PlaybackControlsController: UIViewController {
     @objc private func dragIndependent(_ recognizer: UIPanGestureRecognizer) {
         guard let target = recognizer.view else { return }
         let bounds = available
+        if recognizer.state != .changed { scheduleHide() }
         switch recognizer.state {
         case .began:
             dragOrigin = target.center
@@ -577,7 +654,7 @@ private final class PlaybackControlsController: UIViewController {
             target.frame.origin = CGPoint(x: x, y: y)
         case .ended, .cancelled, .failed:
             if let point = independentPositions[target.tag] {
-                UserDefaults.standard.set([Double(point.x), Double(point.y)], forKey: "controlPosition-\(target.tag)")
+                UserDefaults.standard.set([Double(point.x), Double(point.y)], forKey: ControlPositions.key(target.tag, orientationKey))
             }
         default: break
         }
@@ -585,6 +662,7 @@ private final class PlaybackControlsController: UIViewController {
 
     @objc private func drag(_ recognizer: UIPanGestureRecognizer) {
         let bounds = available
+        if recognizer.state != .changed { scheduleHide() }
         switch recognizer.state {
         case .began: dragOrigin = handle.frame.origin
         case .changed:
@@ -593,7 +671,7 @@ private final class PlaybackControlsController: UIViewController {
                            y: min(max((dragOrigin.y + delta.y - bounds.minY) / max(bounds.height - 44, 1), 0), 1))
             positionControls()
         case .ended, .cancelled, .failed:
-            UserDefaults.standard.set([Double(dock.x), Double(dock.y)], forKey: "playbackControlsPosition")
+            UserDefaults.standard.set([Double(dock.x), Double(dock.y)], forKey: ControlPositions.key(0, orientationKey))
         default: break
         }
     }
@@ -628,6 +706,7 @@ private final class PlaybackControlsController: UIViewController {
 
     private func setExpanded(_ showing: Bool) {
         expanded = showing
+        scheduleHide()
         UserDefaults.standard.set(showing, forKey: "playbackControlsExpanded")
         updateHandle()
         UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.26, delay: 0,
@@ -758,7 +837,7 @@ private struct LibraryScreen: View {
                 let marker = URL.cachesDirectory.appending(path: "renios-preview.txt")
                 try? Data(previewName.utf8).write(to: marker, options: .atomic)
             }
-            .task(id: wide ? backdropGame?.cover : nil) {
+            .task(id: CoverCache.shared.key(wide ? backdropGame?.cover : nil, pixels: 24)) {
                 let url = wide ? backdropGame?.cover : nil
                 let rgb = await Task.detached(priority: .utility) { Self.coverColor(at: url) }.value
                 guard !Task.isCancelled else { return }
@@ -783,8 +862,21 @@ private struct LibraryScreen: View {
         .overlay(alignment: .center) {
             if let status = session.importStatus {
                 VStack(spacing: 12) {
-                    ProgressView().controlSize(.large)
-                    Text(status).font(.headline).multilineTextAlignment(.center)
+                    if let meter = session.importMeter {
+                        TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                            let (stage, fraction) = meter.snapshot
+                            VStack(spacing: 10) {
+                                if let fraction {
+                                    ProgressView(value: fraction)
+                                    Text(fraction, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+                                } else { ProgressView() }
+                                Text(stage).font(.headline)
+                            }
+                        }
+                    } else {
+                        ProgressView().controlSize(.large)
+                        Text(status).font(.headline).multilineTextAlignment(.center)
+                    }
                 }
                 .padding(22).frame(maxWidth: 290)
                 .background(.regularMaterial, in: .rect(cornerRadius: 20))
@@ -871,7 +963,13 @@ private struct LibraryScreen: View {
                 VStack(spacing: 0) {
                     header("Library", showsImport: true)
                     if let feature {
-                        if wide {
+                        if ThemeSelection.shared.current == .boxOffice {
+                            BoxOffice(games: games, wide: wide, showPosters: showThumbnails,
+                                      showFeature: showRecent, open: { showOptions($0) },
+                                      play: { session.launch($0) }, menu: { gameActions($0) })
+                                .disabled(session.isImporting)
+                                .refreshable { if !wide { await openHidden() } }
+                        } else if wide {
                             GeometryReader { bounds in
                                 let availableHeight = max(0, bounds.size.height - 2)
                                 Group {
@@ -925,7 +1023,7 @@ private struct LibraryScreen: View {
 
             Tab("Search", systemImage: "magnifyingglass", value: .search) {
                 let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-                let matches = query.isEmpty ? games : games.filter { $0.title.localizedCaseInsensitiveContains(query) }
+                let matches = query.isEmpty ? games : games.filter { $0.matches(query) }
                 NavigationStack {
                     Group {
                         if matches.isEmpty {
@@ -944,7 +1042,7 @@ private struct LibraryScreen: View {
                     .navigationBarTitleDisplayMode(.inline)
 
                 }
-                .searchable(text: $filter, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search games")
+                .searchable(text: $filter, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "Title, developer or version")
                 .onAppear { searchPresented = true }
             }
 
@@ -969,6 +1067,17 @@ private struct LibraryScreen: View {
     }
 
     @ViewBuilder private func gameActions(_ game: Novel) -> some View {
+        Button(game.isPinned == true ? "Unpin Favorite" : "Pin Favorite",
+               systemImage: game.isPinned == true ? "pin.slash" : "pin") {
+            Task {
+                if session.needsUnlock(game) {
+                    guard await session.authenticate("Change this game’s favorite status.") else { return }
+                }
+                guard !session.isImporting, var current = session.novels.first(where: { $0.id == game.id }) else { return }
+                current.isPinned = current.isPinned != true
+                session.update(current)
+            }
+        }
         if allowLock || game.isLocked == true {
             Button(game.isLocked == true ? "Unlock Game" : "Lock Game", systemImage: "lock") {
                 changeProtection(game, hiding: false)
@@ -1005,7 +1114,7 @@ private struct LibraryScreen: View {
 
     private func header(_ title: String, showsImport: Bool = false) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: "book.closed.fill")
+            Image(systemName: ThemeSelection.shared.current == .boxOffice ? "ticket.fill" : "book.closed.fill")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(amber)
                 .frame(width: 32, height: 32)
@@ -1329,6 +1438,7 @@ private struct LibraryScreen: View {
 
     private func gameVersions(_ game: Novel) -> some View {
         HStack(spacing: 7) {
+            if game.isPinned == true { Image(systemName: "pin.fill").accessibilityLabel("Favorite") }
             if let version = game.gameVersion { Text(version).accessibilityLabel("Game version \(version)") }
             if let engine = game.detectedEngine {
                 Text("Ren’Py \(engine)").foregroundStyle(amber)
@@ -1429,6 +1539,7 @@ private struct LibraryScreen: View {
                     .frame(width: 52, height: 37)
                     .clipShape(.rect(cornerRadius: 6))
             }
+            if game.isPinned == true { Image(systemName: "pin.fill").foregroundStyle(amber).accessibilityLabel("Favorite") }
             Text(game.title)
                 .font(.subheadline.weight(highlighted ? .semibold : .medium))
                 .lineLimit(2)
@@ -1627,17 +1738,65 @@ private struct ImportReviewSheet: View {
     }
 }
 
-private struct CoverArt: View {
+@MainActor @Observable
+private final class CoverCache {
+    static let shared = CoverCache()
+    private let images = NSCache<NSString, UIImage>()
+    private var generations: [URL: Int] = [:]
+
+    private init() { images.totalCostLimit = 32 * 1024 * 1024 }
+
+    func invalidate(_ url: URL?) {
+        guard let url else { return }
+        generations[url, default: 0] += 1
+    }
+
+    func key(_ url: URL?, pixels: Int) -> String? {
+        guard let url else { return nil }
+        return "\(pixels):\(generations[url, default: 0]):\(url.absoluteString)"
+    }
+
+    func load(_ url: URL, key: String, pixels: Int) async -> UIImage? {
+        if let cached = images.object(forKey: key as NSString) { return cached }
+        let decoded = await Task.detached(priority: .utility) { () -> CGImage? in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: pixels
+            ] as CFDictionary)
+        }.value
+        guard let decoded, !Task.isCancelled else { return nil }
+        let image = UIImage(cgImage: decoded)
+        images.setObject(image, forKey: key as NSString, cost: decoded.bytesPerRow * decoded.height)
+        return image
+    }
+}
+
+struct CoverArt: View {
     let url: URL?
     let tint: Color
     var locked = false
+    @Environment(\.displayScale) private var scale
     @State private var cover: UIImage?
+
+    private func pixels(for size: CGSize) -> Int {
+        let edge = max(size.width, size.height) * scale
+        return edge <= 180 ? 180 : edge <= 450 ? 450 : 900
+    }
+
+    private func cacheKey(for size: CGSize) -> String? {
+        CoverCache.shared.key(url, pixels: pixels(for: size))
+    }
 
     var body: some View {
         GeometryReader { geometry in
             Group {
                 if let cover {
                     Image(uiImage: cover).resizable().scaledToFill()
+                } else if ThemeSelection.shared.current == .boxOffice {
+                    CinemaPoster()
                 } else if ThemeSelection.shared.current == .tide {
                     LibraryTheme.tideGradient
                 } else if let name = ThemeSelection.shared.current.artwork {
@@ -1670,20 +1829,12 @@ private struct CoverArt: View {
                         .accessibilityLabel("Locked")
                 }
             }
-        }
-        .task(id: url) {
-            cover = nil
-            guard let url else { return }
-            let image = await Task.detached(priority: .utility) {
-                guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                      let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                        kCGImageSourceCreateThumbnailFromImageAlways: true,
-                        kCGImageSourceCreateThumbnailWithTransform: true,
-                        kCGImageSourceThumbnailMaxPixelSize: 900
-                      ] as CFDictionary) else { return nil as CGImage? }
-                return thumbnail
-            }.value
-            if let image, !Task.isCancelled { cover = UIImage(cgImage: image) }
+            .task(id: cacheKey(for: geometry.size)) {
+                guard let url, let key = cacheKey(for: geometry.size) else { cover = nil; return }
+                cover = nil
+                let image = await CoverCache.shared.load(url, key: key, pixels: pixels(for: geometry.size))
+                if !Task.isCancelled { cover = image }
+            }
         }
         .accessibilityHidden(true)
     }
@@ -1707,6 +1858,32 @@ private enum GameTab: String, CaseIterable, Identifiable {
         case .mods: "puzzlepiece.extension"
         case .backups: "archivebox"
         case .patches: "wand.and.stars"
+        }
+    }
+}
+
+private struct GameStorageView: View {
+    let game: Novel
+    @State private var sizes: (game: String, saves: String)?
+
+    var body: some View {
+        VStack(spacing: 8) {
+            LabeledContent("Game Files", value: sizes?.game ?? "Calculating…")
+            LabeledContent("Saves & Backups", value: sizes?.saves ?? "Calculating…")
+        }
+        .font(.subheadline).padding(.vertical, 12)
+        .task(id: game.root) {
+            sizes = nil
+            let current = game
+            let scan = Task.detached(priority: .utility) {
+                func size(_ url: URL) -> String {
+                    guard let bytes = try? LibraryStore.storageBytes(in: url) else { return "Unavailable" }
+                    return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+                }
+                return (size(current.root), size(current.saves))
+            }
+            let result = await withTaskCancellationHandler { await scan.value } onCancel: { scan.cancel() }
+            if !Task.isCancelled { sizes = result }
         }
     }
 }
@@ -2095,6 +2272,8 @@ private struct NovelSheet: View {
                 } label: {
                     settingRow("Orientation", icon: "iphone", value: orientation.wrappedValue.rawValue)
                 }
+                Divider()
+                GameStorageView(game: novel)
             }
             .padding(.horizontal, 12)
             .background(panel, in: .rect(cornerRadius: 14))

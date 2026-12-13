@@ -190,12 +190,14 @@ enum GameMetadata {
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
-    static func contentDigest(in folder: URL) throws -> String {
+    static func contentDigest(in folder: URL, meter: ImportMeter? = nil) throws -> String {
         let files = files(in: folder, includeTranslations: true)
+        let verification = meter?.begin("Verifying game files…", units: Int64(files.count))
         let paths = Set(files.map(\.path))
         let depth = folder.standardizedFileURL.pathComponents.count
         var hash = SHA256()
         for file in files {
+            defer { verification?.completedUnitCount += 1 }
             let ext = file.pathExtension.lowercased()
             let source = file.deletingPathExtension()
             if ext == "rpyb" ||

@@ -23,6 +23,18 @@ The importer checks the packaged Ren’Py version in game folders, ZIPs, and APK
 
 Games and per-game saves are exposed in **Files → On My iPhone/iPad → reniOS**. Open a game’s details to export its save folder as a ZIP or restore it to that game. On restore you can keep existing saves or replace matching files. Removing a game preserves saves under that game's ID. Close a game to return to the library and launch another.
 
+## Library and playback shortcuts
+
+Hold a game and choose **Pin Favorite** to keep it first under any sort order. Search accepts combinations of title, developer, game version and engine version. The game overview shows file sizes separately for the installation and for saves including backups. Import percentages refer to the current stage, measured by extracted bytes or files processed.
+
+Select **Settings → Appearance → Custom Themes → Box Office** for a cinema program. Filter tickets by All, Pinned or Unplayed. Tap a ticket for details or its play stub to launch. The featured poster moves beside the tickets in landscape. Library settings control whether covers and the featured poster appear.
+
+Under **Settings → In-Game Controls**, opt into keeping the screen awake or hiding controls after five seconds. Tap the ellipsis to bring them back. Drag controls separately in portrait and landscape. Reset Control Positions clears both layouts.
+
+**Battery Saver** in Ren’Py settings requests fewer screen updates and caps rendering at 30 fps on supported engines without raising lower limits. Override it for a single game under Patches. Changes apply on the next launch.
+
+When Restore would overwrite a save or persistent data, the Backups tab gains a **Before Restore** archive of the previous files. If the backup fails, the original files stay in place. Keep Existing Saves skips matches without creating a backup.
+
 ## Keyboard regression
 
 The host keeps a Python interpreter for each engine it uses and clears the game state when playback ends. The iOS 27 simulator probe closes two distinct games launched with the same engine and switches between the newest and oldest bundled engines in one process. It checks the save directory, Close confirmation, and rotation on the default and 7.4.11 engines.

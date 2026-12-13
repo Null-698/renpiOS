@@ -2,13 +2,14 @@ import SwiftUI
 import UIKit
 
 enum LibraryTheme: String, CaseIterable, Identifiable {
-    case standard, observatory, tide
+    case standard, observatory, tide, boxOffice
     var id: Self { self }
     var title: String {
         switch self {
         case .standard: "Default"
         case .observatory: "Gilded Observatory"
         case .tide: "Midnight Tide"
+        case .boxOffice: "Box Office"
         }
     }
     var artwork: String? {
@@ -16,6 +17,7 @@ enum LibraryTheme: String, CaseIterable, Identifiable {
         case .standard: nil
         case .observatory: "Observatory"
         case .tide: nil
+        case .boxOffice: nil
         }
     }
 
@@ -35,6 +37,7 @@ enum LibraryTheme: String, CaseIterable, Identifiable {
         case .standard: Self.color(0x0c0e13, 0xf5f5f9)
         case .observatory: Self.color(0x21171c, 0xf7ede4)
         case .tide: Self.color(0x10152c, 0xeef1fc)
+        case .boxOffice: Self.color(0x161419, 0xf7f0e1)
         }
     }
     var surface: Color {
@@ -42,6 +45,7 @@ enum LibraryTheme: String, CaseIterable, Identifiable {
         case .standard: Color(uiColor: .secondarySystemGroupedBackground)
         case .observatory: Self.color(0x39282c, 0xfffaf3)
         case .tide: Self.color(0x232b49, 0xfafaff)
+        case .boxOffice: Self.color(0x2b2528, 0xfffbef)
         }
     }
     var highlight: Color {
@@ -49,6 +53,7 @@ enum LibraryTheme: String, CaseIterable, Identifiable {
         case .standard: Self.color(0xf5ba7a, 0x7b4823)
         case .observatory: Self.color(0xffbc91, 0x83401f)
         case .tide: Self.color(0x91f1c3, 0x146346)
+        case .boxOffice: Self.color(0xff9075, 0x9d2b1e)
         }
     }
     var lettering: Color {
@@ -56,6 +61,7 @@ enum LibraryTheme: String, CaseIterable, Identifiable {
         case .standard: Color.primary
         case .observatory: Self.color(0xffe8d6, 0x392329)
         case .tide: Self.color(0xdedbff, 0x29254d)
+        case .boxOffice: Self.color(0xfff0d4, 0x281d1a)
         }
     }
 }
@@ -156,6 +162,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 
     func sorted(_ games: [Novel], history: PlayHistory) -> [Novel] {
         games.sorted { a, b in
+            if (a.isPinned == true) != (b.isPinned == true) { return a.isPinned == true }
             switch self {
             case .recent:
                 let lhs = a.lastPlayed ?? .distantPast, rhs = b.lastPlayed ?? .distantPast
@@ -178,7 +185,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
 }
 
 enum EngineOption: String, CaseIterable, Identifiable {
-    case fill, dialogue, chinese, memory, refresh, rollback, skip, unseen, developer, console, network
+    case fill, dialogue, chinese, memory, refresh, battery, rollback, skip, unseen, developer, console, network
     var id: Self { self }
 
     var title: String {
@@ -188,6 +195,7 @@ enum EngineOption: String, CaseIterable, Identifiable {
         case .chinese: "Chinese Glyph Fallback"
         case .memory: "Smaller Image Cache"
         case .refresh: "Reduce Screen Refreshes"
+        case .battery: "Battery Saver"
         case .rollback: "Extended Rollback"
         case .skip: "Allow Dialogue Skipping"
         case .unseen: "Skip Unread Dialogue"
@@ -220,6 +228,7 @@ struct EnginePreferences: Codable, Equatable, Sendable {
             let local = option == .fill ? novel.fillScreen : novel.enginePreferences?.flags[option.rawValue]
             config[option.rawValue] = local ?? global.flags[option.rawValue] ?? option.standard
         }
+        if config["battery"] as? Bool == true { config["refresh"] = true }
         if let base = Bundle.main.url(forResource: "base", withExtension: nil) {
             config["fontDirectory"] = base.appending(path: "ReaderFonts").path
         }
@@ -297,8 +306,11 @@ struct EngineSettingsSections: View {
         Section("Display and Text") {
             ForEach([EngineOption.fill, .dialogue, .chinese]) { optionRow($0) }
         }
-        Section("Performance") {
+        Section {
+            optionRow(.battery)
             ForEach([EngineOption.memory, .refresh]) { optionRow($0) }
+        } header: { Text("Performance") } footer: {
+            Text("Battery Saver reduces screen refreshes and requests up to 30 fps on supported engines. Turning it off restores your refresh setting.")
         }
         Section {
             ForEach([EngineOption.rollback, .skip, .unseen]) { optionRow($0) }
@@ -335,11 +347,11 @@ struct AppSettingsView: View {
         return Page.allCases.filter { page in
             let keywords: String
             switch page {
-            case .appearance: keywords = "custom themes gilded observatory midnight tide default dark light system accent color reset"
+            case .appearance: keywords = "custom themes gilded observatory midnight tide box office default dark light system accent color reset"
             case .insights: keywords = "enable disable tracking history streak play time"
             case .library: keywords = "show last played recent cover thumbnails layout grid list sort lock hide hidden privacy face id passcode"
-            case .runtime: keywords = "renpy volume rollback console developer network memory skipping refresh dialogue fonts fullscreen global"
-            case .controls: keywords = "opacity transparency horizontal vertical row separate buttons drag"
+            case .runtime: keywords = "renpy volume rollback console developer network memory skipping refresh dialogue fonts fullscreen global battery saver performance"
+            case .controls: keywords = "opacity transparency horizontal vertical row separate buttons drag reset auto hide sleep awake"
             case .help: keywords = "guide import apk windows zip diagnostics crash saves mods backups patches"
             }
             let terms = page.rawValue + " " + keywords
@@ -432,6 +444,9 @@ private struct SettingsPage: View {
     @AppStorage("libraryList") private var libraryList = false
     @AppStorage("showThumbnails") private var thumbnails = true
     @AppStorage("librarySort") private var sort = LibrarySort.recent.rawValue
+    @AppStorage("stayAwake") private var stayAwake = false
+    @AppStorage("autoHideControls") private var autoHide = false
+    @State private var resetPositions = false
     @AppStorage("controlsLayout") private var controlsLayout = "horizontal"
     @AppStorage("controlsOpacity") private var controlsOpacity = 1.0
 
@@ -520,6 +535,16 @@ private struct SettingsPage: View {
             } footer: {
                 Text("Drag the handle or row to move it. With Separate Buttons, drag each control to its own position. Applies when you next launch a game.")
             }
+            Section {
+                Toggle("Keep Screen Awake During Play", isOn: $stayAwake)
+                Toggle("Auto-Hide Controls", isOn: $autoHide)
+                Button("Reset Control Positions") { resetPositions = true }
+                    .confirmationDialog("Reset positions in both orientations?", isPresented: $resetPositions) {
+                        Button("Reset Positions", role: .destructive) { ControlPositions.reset() }
+                    }
+            } footer: {
+                Text("Positions are saved separately in portrait and landscape. Auto-hide leaves the ••• handle after five seconds. Tap it to show controls.")
+            }
             Section("Visible Controls") {
                 ForEach([1, 2, 3, 4, 6, 7, 8, 5], id: \.self) { key in
                     PlaybackVisibility(key: key)
@@ -566,7 +591,16 @@ private struct ThemeGallery: View {
                         .frame(maxWidth: .infinity, minHeight: 130, alignment: .bottomLeading)
                         .background {
                             ZStack {
-                                if theme == .tide { LibraryTheme.tideGradient }
+                                if theme == .boxOffice {
+                                    Color(red: 0.48, green: 0.10, blue: 0.07)
+                                    HStack(spacing: 14) {
+                                        ForEach(0..<3, id: \.self) { _ in
+                                            Image(systemName: "ticket.fill").font(.system(size: 58))
+                                                .foregroundStyle(.white.opacity(0.76))
+                                                .rotationEffect(.degrees(-18))
+                                        }
+                                    }.offset(y: -16)
+                                } else if theme == .tide { LibraryTheme.tideGradient }
                                 else if let name = theme.artwork {
                                     Image(name).resizable().scaledToFill()
                                 } else {

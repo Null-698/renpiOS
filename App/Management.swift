@@ -267,7 +267,8 @@ struct BackupManager: View {
                              message: message, action: create, importBackup: { choosing = true }) {
             ForEach(entries) { entry in
                 VStack(alignment: .leading, spacing: 4) {
-                    archiveRow(entry.imported ? entry.archive.url.lastPathComponent : "Save Backup",
+                    archiveRow(entry.imported ? entry.archive.url.lastPathComponent :
+                               (entry.archive.url.lastPathComponent == "Before Restore.zip" ? "Before Restore" : "Save Backup"),
                                icon: entry.imported ? "doc.zipper" : "archivebox", archive: entry.archive)
                     HStack(spacing: 14) {
                         Menu {
@@ -344,6 +345,7 @@ struct BackupManager: View {
         Task {
             do {
                 let count = try await session.restore(archive.url, to: novel, replacing: replacing)
+                refresh()
                 message = count == 0 ? "All matching saves were kept." : "Restored \(count) save file(s)."
             } catch { message = error.localizedDescription }
         }

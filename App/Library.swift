@@ -16,6 +16,15 @@ struct Novel: Codable, Identifiable, Equatable, Sendable {
     var enginePreferences: EnginePreferences?
     var fillScreen: Bool?
     var layoutProfile: String?
+    var isPinned: Bool?
+
+    func matches(_ query: String) -> Bool {
+        let fields = [title, developer, gameVersion, detectedEngine, engineOverride].compactMap { $0 }
+        return query.split(whereSeparator: \.isWhitespace).allSatisfy { term in
+            fields.contains { $0.localizedStandardContains(String(term)) }
+        }
+    }
+
     var isHidden: Bool?
     var isLocked: Bool?
     var requiresAuthentication: Bool { isLocked == true || isHidden == true }
@@ -78,6 +87,23 @@ enum ImportFailure: LocalizedError {
         case .missingSaves: "This archive contains no Ren’Py saves."
         case .missingMod: "No mod files were found."
         }
+    }
+}
+
+// Only the active import owns this object. The UI samples it instead of
+// scheduling a main-thread update for every archive chunk.
+final class ImportMeter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var state: (String, Progress?) = ("Inspecting game…", nil)
+
+    func begin(_ stage: String, units: Int64 = 0) -> Progress? {
+        let progress = units > 0 ? Progress.discreteProgress(totalUnitCount: units) : nil
+        lock.withLock { state = (stage, progress) }
+        return progress
+    }
+
+    var snapshot: (String, Double?) {
+        lock.withLock { (state.0, state.1.map { min(1, $0.fractionCompleted) }) }
     }
 }
 
@@ -144,6 +170,30 @@ enum LibraryStore {
         guard !saveName.isEmpty, saveName != ".", saveName != "..",
               !saveName.contains("/"), !saveName.contains("\0") else { return nil }
         return novel
+    }
+
+    static func reload(_ novel: Novel) -> Novel? {
+        guard let current = readNovel(in: novel.root), current.id == novel.id else { return nil }
+        return updateMetadata(current)
+    }
+
+    static func storageBytes(in root: URL) throws -> Int64 {
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]
+        var failure: Error?
+        guard let files = fm.enumerator(at: root, includingPropertiesForKeys: Array(keys),
+                                        errorHandler: { _, error in failure = error; return false }) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        var bytes: Int64 = 0
+        for case let file as URL in files {
+            try Task.checkCancellation()
+            let values = try file.resourceValues(forKeys: keys)
+            if values.isRegularFile == true && values.isSymbolicLink != true {
+                bytes += Int64(values.fileSize ?? 0)
+            }
+        }
+        if let failure { throw failure }
+        return bytes
     }
 
     static func list() -> [Novel] {
@@ -319,7 +369,7 @@ enum LibraryStore {
     }
 
     static func prepareImport(_ source: URL, title override: String? = nil,
-                              checkDuplicates: Bool = true) throws -> ImportPlan {
+                              checkDuplicates: Bool = true, meter: ImportMeter? = nil) throws -> ImportPlan {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
 
@@ -337,13 +387,13 @@ enum LibraryStore {
         try fm.createDirectory(at: game, withIntermediateDirectories: true)
 
         if try source.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true {
-            try importDirectory(source, into: game)
+            try importDirectory(source, into: game, meter: meter)
             let files = try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
             novel.desktopPackage = files.contains { $0.pathExtension.lowercased() == "exe" } ? true : nil
             novel.detectedEngine = detectInDirectory(source)
             projectName = source.lastPathComponent
         } else {
-            let metadata = try importArchive(source, into: game)
+            let metadata = try importArchive(source, into: game, meter: meter)
             novel.detectedEngine = metadata.engine
             novel.desktopPackage = metadata.desktop
             apkTitle = metadata.title
@@ -352,6 +402,7 @@ enum LibraryStore {
             projectName = metadata.project
         }
 
+        _ = meter?.begin("Reading game metadata…")
         guard containsScripts(in: game) else { throw ImportFailure.missingGame }
         let files = GameMetadata.files(in: game)
         let metadata = GameMetadata.declarations(in: files)
@@ -370,7 +421,8 @@ enum LibraryStore {
         novel.coverScanned = true
         novel.developer = metadata["config.developer"]
 
-        novel.contentDigest = try GameMetadata.contentDigest(in: game)
+        novel.contentDigest = try GameMetadata.contentDigest(in: game, meter: meter)
+        _ = meter?.begin("Checking for existing games and saves…")
         let key = identity(override ?? apkIdentifier ?? metadata["build.name"] ?? filename)
         novel.saveIdentity = key
         var matchingGames: [Novel] = []
@@ -497,9 +549,9 @@ enum LibraryStore {
         return try install(root.appending(path: "Demo"), title: "The Observatory")
     }
 
-    static func rename(_ novel: Novel, to title: String) throws {
+    static func rename(_ novel: Novel, to title: String) throws -> Novel {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, title != novel.title else { return }
+        guard !title.isEmpty, title != novel.title else { return novel }
         var updated = novel
         updated.title = title
         updated.titleIsManual = true
@@ -517,6 +569,7 @@ enum LibraryStore {
                 throw error
             }
         }
+        return updated
     }
 
     struct SaveSlot: Identifiable, Sendable {
@@ -882,7 +935,11 @@ enum LibraryStore {
     }
 
     static func backup(_ novel: Novel) throws {
-        let destination = archiveDirectory(for: novel, kind: .exported)
+        try backup(novel, into: novel.saves, name: "Saves.zip")
+    }
+
+    private static func backup(_ novel: Novel, into folder: URL, name: String) throws {
+        let destination = folder.appending(path: archiveFolder).appending(path: SaveArchiveKind.exported.rawValue)
         let staging = URL.temporaryDirectory.appending(path: UUID().uuidString)
         let content = staging.appending(path: "saves")
         let output = staging.appending(path: "archive")
@@ -894,7 +951,7 @@ enum LibraryStore {
             try fm.copyItem(at: file, to: content.appending(path: file.lastPathComponent))
         }
         try fm.createDirectory(at: output, withIntermediateDirectories: false)
-        try fm.zipItem(at: content, to: output.appending(path: "Saves.zip"), shouldKeepParent: false, compressionMethod: .deflate)
+        try fm.zipItem(at: content, to: output.appending(path: name), shouldKeepParent: false, compressionMethod: .deflate)
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
         try fm.moveItem(at: output, to: destination.appending(path: UUID().uuidString))
     }
@@ -954,16 +1011,23 @@ enum LibraryStore {
         }
 
         var count = 0
+        var overwriting = false
         for (entry, name) in entries {
             let destination = staging.appending(path: name)
             if fm.fileExists(atPath: destination.path) {
                 guard replacing else { continue }
+                overwriting = true
                 try fm.removeItem(at: destination)
             }
             _ = try archive.extract(entry, to: destination)
             count += 1
         }
         guard count > 0 else { return 0 }
+        if overwriting {
+            // Commit the original saves and the restore together. A backup failure
+            // must leave the live folder untouched.
+            try backup(novel, into: staging, name: "Before Restore.zip")
+        }
         if alreadyExists {
             _ = try fm.replaceItemAt(novel.saves, withItemAt: staging)
         } else {
@@ -1070,7 +1134,7 @@ enum LibraryStore {
         return EngineVersion.metadata.compactMap { metadata[$0] }.first
     }
 
-    private static func importArchive(_ source: URL, into destination: URL)
+    private static func importArchive(_ source: URL, into destination: URL, meter: ImportMeter?)
         throws -> (engine: String?, title: String?, identifier: String?, project: String?, version: String?, desktop: Bool?) {
         let archive = try Archive(url: source, accessMode: .read)
         let isAPK = source.pathExtension.lowercased() == "apk"
@@ -1106,7 +1170,14 @@ enum LibraryStore {
         let space = volume?.volumeAvailableCapacityForImportantUsage ?? Int64.max
         var available = UInt64(max(0, space))
         var destinations: Set<String> = []
-        for (entry, parts) in entries where parts.starts(with: prefix) && parts.count > prefix.count {
+        let selected = entries.lazy.filter { $0.1.starts(with: prefix) && $0.1.count > prefix.count }
+        var total: Int64 = 0
+        for (entry, _) in selected {
+            guard entry.uncompressedSize <= UInt64(Int64.max - total) else { throw ImportFailure.tooLarge }
+            total += Int64(entry.uncompressedSize)
+        }
+        let extraction = meter?.begin("Extracting game…", units: total)
+        for (entry, parts) in selected {
             let relative = parts.dropFirst(prefix.count).map { component in
                 stripAndroidPrefix && component.hasPrefix("x-") ? String(component.dropFirst(2)) : component
             }
@@ -1115,14 +1186,28 @@ enum LibraryStore {
             }
             let key = relative.joined(separator: "/").precomposedStringWithCanonicalMapping.lowercased()
             // A game archive cannot set the player's active mods.
-            if key == modStateFilename { continue }
+            if key == modStateFilename {
+                extraction?.completedUnitCount += Int64(entry.uncompressedSize)
+                continue
+            }
             guard destinations.insert(key).inserted else { throw ImportFailure.unsafeEntry }
             let size = UInt64(entry.uncompressedSize)
             guard size <= available else { throw ImportFailure.tooLarge }
             available -= size
             let output = relative.reduce(destination) { $0.appending(path: $1) }
             try fm.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
-            _ = try archive.extract(entry, to: output)
+            // Avoid allocating a Progress object per tiny asset.
+            if size < 1_048_576 {
+                _ = try archive.extract(entry, to: output)
+                extraction?.completedUnitCount += Int64(size)
+                continue
+            }
+            let child = extraction.map { parent -> Progress in
+                let child = Progress.discreteProgress(totalUnitCount: Int64(size))
+                parent.addChild(child, withPendingUnitCount: Int64(size))
+                return child
+            }
+            _ = try archive.extract(entry, to: output, progress: child)
         }
         let detected = detectInArchive(archive, entries: entries, project: Array(prefix.dropLast()), android: isAPK)
         guard isAPK else {
@@ -1146,7 +1231,7 @@ enum LibraryStore {
         return (detected ?? detectInAndroidPrivateData(archive, entries: entries), details?.title, details?.identifier, nil, details?.version, false)
     }
 
-    private static func importDirectory(_ source: URL, into destination: URL) throws {
+    private static func importDirectory(_ source: URL, into destination: URL, meter: ImportMeter?) throws {
         let nested = source.appending(path: "game")
         let root = fm.fileExists(atPath: nested.path) ? nested : source
         guard try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
@@ -1158,7 +1243,10 @@ enum LibraryStore {
             throw ImportFailure.missingGame
         }
         let count = root.standardizedFileURL.pathComponents.count
-        for case let file as URL in contents {
+        let files = contents.compactMap { $0 as? URL }
+        let copying = meter?.begin("Copying game files…", units: Int64(files.count))
+        for file in files {
+            defer { copying?.completedUnitCount += 1 }
             let values = try file.resourceValues(forKeys: keys)
             guard values.isSymbolicLink != true else { throw ImportFailure.unsafeEntry }
             let parts = file.standardizedFileURL.pathComponents.dropFirst(count)

@@ -50,6 +50,10 @@ def begin(options):
 
 def configure(renpy):
     config = renpy.config
+    if settings.get("battery") and hasattr(config, "gl_framerate"):
+        rate = config.gl_framerate
+        if rate is None or (isinstance(rate, (int, float)) and (rate == 0 or rate > 30)):
+            replace(config, "gl_framerate", 30)
     if settings.get("developer"):
         config.developer = True
     if settings.get("console"):
