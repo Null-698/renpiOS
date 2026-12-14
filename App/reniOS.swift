@@ -843,11 +843,19 @@ private struct LibraryScreen: View {
             let inlineGame = wide ? selected : nil
             let backdropGame = inlineGame ?? feature
             ZStack {
-                launcher(wide: wide, games: games, feature: feature, allGames: allGames)
-                    .opacity(inlineGame == nil ? 1 : 0)
-                    .allowsHitTesting(inlineGame == nil)
-                    .accessibilityHidden(inlineGame != nil)
-                    .zIndex(0)
+                // TabView can draw non-scrolling children under a safe-area inset.
+                // Reserve the navigation row in the layout itself.
+                VStack(spacing: 0) {
+                    launcher(wide: wide, games: games, feature: feature, allGames: allGames)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    bottomBar(wide: wide)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
+                }
+                .opacity(inlineGame == nil ? 1 : 0)
+                .allowsHitTesting(inlineGame == nil)
+                .accessibilityHidden(inlineGame != nil)
+                .zIndex(0)
                 if let inlineGame {
                     NovelSheet(novel: inlineGame, session: session, initialTab: selectedTab, namespace: optionsMotion,
                                close: closeOptions) { game in
@@ -1049,7 +1057,7 @@ private struct LibraryScreen: View {
                                 .frame(width: frame.size.width, height: frame.size.height)
                                 .clipped()
                                 .overlay {
-                                    LinearGradient(colors: [ink.opacity(0.95), ink.opacity(0.05), ink.opacity(0.2), ink.opacity(0.8)],
+                                    LinearGradient(colors: [ink.opacity(0.95), ink.opacity(0.05), ink.opacity(0.2), ink],
                                                    startPoint: .top, endPoint: .bottom)
                                 }
                         }.ignoresSafeArea().accessibilityHidden(true)
@@ -1112,7 +1120,6 @@ private struct LibraryScreen: View {
                 .toolbar(.hidden, for: .tabBar)
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar(wide: wide) }
     }
 
     private func bottomBar(wide: Bool) -> some View {
