@@ -17,6 +17,15 @@ struct Novel: Codable, Identifiable, Equatable, Sendable {
     var fillScreen: Bool?
     var layoutProfile: String?
     var isPinned: Bool?
+    var isFavorite: Bool?
+
+    // Older libraries stored one combined "Pin Favorite" flag.
+    var favorite: Bool { isFavorite ?? (isPinned == true) }
+
+    mutating func togglePin() {
+        if isFavorite == nil { isFavorite = favorite }
+        isPinned = isPinned != true
+    }
 
     func matches(_ query: String) -> Bool {
         let fields = [title, developer, gameVersion, detectedEngine, engineOverride].compactMap { $0 }
@@ -66,6 +75,28 @@ struct Novel: Codable, Identifiable, Equatable, Sendable {
             }
         }
         return archived
+    }
+}
+
+enum LibraryFilter: String, CaseIterable {
+    case all = "All", pinned = "Pinned", favorites = "Favorites", unplayed = "Unplayed"
+
+    func includes(_ game: Novel) -> Bool {
+        switch self {
+        case .all: true
+        case .pinned: game.isPinned == true
+        case .favorites: game.favorite
+        case .unplayed: game.lastPlayed == nil
+        }
+    }
+
+    var emptyMessage: String {
+        switch self {
+        case .all: "Your library is empty"
+        case .pinned: "No pinned games"
+        case .favorites: "No favorites yet"
+        case .unplayed: "No unplayed games"
+        }
     }
 }
 

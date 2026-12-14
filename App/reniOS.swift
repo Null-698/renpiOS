@@ -69,7 +69,10 @@ final class Session {
             previewOpen = screen == "landscape-open"
             previewLandscape = previewOpen || screen.hasPrefix("landscape")
             previewTab = GameTab(rawValue: screen)
-            if novels.isEmpty {
+            let previewEmpty = screen == "Empty" || screen == "landscape-empty"
+            if previewEmpty {
+                novels = []
+            } else if novels.isEmpty {
                 do {
                     _ = try LibraryStore.installDemo()
                     novels = LibraryStore.list()
@@ -77,7 +80,7 @@ final class Session {
                     NSLog("reniOS launcher preview: %@", error.localizedDescription)
                 }
             }
-            if previewLandscape, let base = Bundle.main.url(forResource: "base", withExtension: nil) {
+            if !previewEmpty, previewLandscape, let base = Bundle.main.url(forResource: "base", withExtension: nil) {
                 do {
                     let sample = base.appending(path: "Demo")
                     novels = try ["Afterlight", "Night Crossing", "Quiet Orbit"].map { title in
@@ -86,6 +89,12 @@ final class Session {
                     }
                 } catch {
                     NSLog("reniOS carousel preview: %@", error.localizedDescription)
+                }
+            }
+            if screen == "Favorites" || screen == "landscape-pinned" || previewName?.hasSuffix("@afterglow") == true {
+                for i in novels.indices {
+                    novels[i].isPinned = i == 0
+                    novels[i].isFavorite = i == novels.count - 1
                 }
             }
             if screen == "Insights" || screen == "landscape-insights", let game = novels.first {
@@ -189,6 +198,18 @@ final class Session {
     private func refresh(_ game: Novel) {
         if let updated = LibraryStore.reload(game) { upsert(updated) }
         else { novels = LibraryStore.list() }
+    }
+
+    func changeMark(_ game: Novel, pin: Bool) {
+        Task {
+            if needsUnlock(game) {
+                guard await authenticate("Change this game’s library settings.") else { return }
+            }
+            guard !isImporting, var current = novels.first(where: { $0.id == game.id }) else { return }
+            if pin { current.togglePin() }
+            else { current.isFavorite = !current.favorite }
+            update(current)
+        }
     }
 
     func update(_ novel: Novel) {
@@ -722,9 +743,34 @@ private final class PlaybackControlsController: UIViewController {
 @MainActor var amber: Color { AppStyle.accent }
 @MainActor var panel: Color { ThemeSelection.shared.current.surface }
 
+private struct GameMarkActions: View {
+    let game: Novel
+    let session: Session
+
+    var body: some View {
+        Button(game.isPinned == true ? "Unpin" : "Pin to Top",
+               systemImage: game.isPinned == true ? "pin.slash" : "pin") {
+            session.changeMark(game, pin: true)
+        }
+        Button(game.favorite ? "Remove from Favorites" : "Add to Favorites",
+               systemImage: game.favorite ? "heart.slash" : "heart") {
+            session.changeMark(game, pin: false)
+        }
+    }
+}
+
+struct GameMarks: View {
+    let game: Novel
+
+    var body: some View {
+        if game.isPinned == true { Image(systemName: "pin.fill").accessibilityLabel("Pinned") }
+        if game.favorite { Image(systemName: "heart.fill").accessibilityLabel("Favorite") }
+    }
+}
+
 private struct LibraryScreen: View {
     private enum LibraryTab: Hashable {
-        case library, insights, settings, importGame, search
+        case library, insights, settings, search
     }
 
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -747,6 +793,7 @@ private struct LibraryScreen: View {
     @State private var deletion: Novel?
     @State private var importing = false
     @State private var filter = ""
+    @State private var scope = LibraryFilter.all
     @State private var searchPresented = false
     @State private var selected: Novel?
     @State private var selectedTab: GameTab = .overview
@@ -774,6 +821,8 @@ private struct LibraryScreen: View {
             _highlightedID = State(initialValue: id)
         }
         let screen = previewName?.components(separatedBy: "@").first?.replacingOccurrences(of: "-light", with: "") ?? ""
+        if screen == "Favorites" { _scope = State(initialValue: .favorites) }
+        if screen == "landscape-pinned" { _scope = State(initialValue: .pinned) }
         _libraryTab = State(initialValue: screen == "Settings" || screen == "landscape-settings" || screen == "Appearance" ? .settings : previewInsights == nil ? .library : .insights)
         _selected = State(initialValue: previewTab != nil || screen == "landscape-options" ? session.novels.first : nil)
         _wideLayout = State(initialValue: previewLandscape)
@@ -787,13 +836,14 @@ private struct LibraryScreen: View {
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 500 && geometry.size.width > geometry.size.height && !dynamicType.isAccessibilitySize
-            let games = sortedNovels
+            let allGames = sortedNovels
+            let games = scope == .all ? allGames : allGames.filter(scope.includes)
 
             let feature = games.first(where: { $0.id == highlightedID }) ?? games.first
             let inlineGame = wide ? selected : nil
             let backdropGame = inlineGame ?? feature
             ZStack {
-                launcher(wide: wide, games: games, feature: feature)
+                launcher(wide: wide, games: games, feature: feature, allGames: allGames)
                     .opacity(inlineGame == nil ? 1 : 0)
                     .allowsHitTesting(inlineGame == nil)
                     .accessibilityHidden(inlineGame != nil)
@@ -810,6 +860,18 @@ private struct LibraryScreen: View {
             }
             .frame(maxWidth: 1320)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .onChange(of: scope) { _, _ in
+                highlightedID = nil
+                openedID = nil
+            }
+            .onChange(of: viewingHidden) { _, _ in
+                scope = .all
+                highlightedID = nil
+                openedID = nil
+            }
+            .onChange(of: allGames.isEmpty) { _, empty in
+                if empty { scope = .all }
+            }
             .onChange(of: wide, initial: true) { _, value in wideLayout = value }
             .task(id: wide) {
                 guard let previewName, wide == previewLandscape else { return }
@@ -946,27 +1008,17 @@ private struct LibraryScreen: View {
         }
     }
 
-    private func launcher(wide: Bool, games: [Novel], feature: Novel?) -> some View {
-        TabView(selection: Binding(
-            get: { libraryTab },
-            set: { tab in
-                if tab == .importGame {
-                    guard !session.isImporting else { return }
-                    searchPresented = false
-                    importing = true
-                } else {
-                    libraryTab = tab
-                }
-            }
-        )) {
+    private func launcher(wide: Bool, games: [Novel], feature: Novel?, allGames: [Novel]) -> some View {
+        TabView(selection: $libraryTab) {
             Tab("Library", systemImage: "books.vertical", value: .library) {
                 VStack(spacing: 0) {
-                    header("Library", showsImport: true)
+                    header("Library", library: true, showFilters: !allGames.isEmpty)
                     if let feature {
-                        if ThemeSelection.shared.current == .boxOffice {
-                            BoxOffice(games: games, wide: wide, showPosters: showThumbnails,
-                                      showFeature: showRecent, open: { showOptions($0) },
-                                      play: { session.launch($0) }, menu: { gameActions($0) })
+                        if ThemeSelection.shared.current == .afterglow {
+                            Afterglow(games: games, selected: feature, wide: wide,
+                                      showCovers: showThumbnails, select: centerGame,
+                                      open: { showOptions($0) }, play: { session.launch($0) },
+                                      menu: { gameActions($0) })
                                 .disabled(session.isImporting)
                                 .refreshable { if !wide { await openHidden() } }
                         } else if wide {
@@ -986,12 +1038,22 @@ private struct LibraryScreen: View {
                             portrait(games: games).refreshable { await openHidden() }
                         }
                     } else {
-                        emptyLibrary
+                        emptyLibrary(filtered: !allGames.isEmpty)
                     }
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .background {
-                    if ThemeSelection.shared.current == .tide { LibraryTheme.tideGradient.ignoresSafeArea() }
+                    if !games.isEmpty && ThemeSelection.shared.current == .afterglow {
+                        GeometryReader { frame in
+                            Image("Afterglow").resizable().scaledToFill()
+                                .frame(width: frame.size.width, height: frame.size.height)
+                                .clipped()
+                                .overlay {
+                                    LinearGradient(colors: [ink.opacity(0.95), ink.opacity(0.05), ink.opacity(0.2), ink.opacity(0.8)],
+                                                   startPoint: .top, endPoint: .bottom)
+                                }
+                        }.ignoresSafeArea().accessibilityHidden(true)
+                    } else if !games.isEmpty && ThemeSelection.shared.current == .tide { LibraryTheme.tideGradient.ignoresSafeArea() }
                     else { ink.ignoresSafeArea() }
                 }
                 .contentShape(.rect)
@@ -1002,6 +1064,7 @@ private struct LibraryScreen: View {
                     }
                 }, isEnabled: wide || games.isEmpty)
                 .accessibilityAction(named: "Open Hidden Games") { Task { await openHidden() } }
+                .toolbar(.hidden, for: .tabBar)
             }
 
             if insightsEnabled {
@@ -1009,21 +1072,23 @@ private struct LibraryScreen: View {
                     VStack(spacing: 0) {
                         header("Insights")
                         InsightsView(history: visibleHistory,
-                                     titles: Dictionary(uniqueKeysWithValues: games.map { ($0.id, $0.title) }),
+                                     titles: Dictionary(uniqueKeysWithValues: allGames.map { ($0.id, $0.title) }),
                                      wide: wide)
                             .id(appearance)
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
+                    .toolbar(.hidden, for: .tabBar)
                 }
             }
 
             Tab("Settings", systemImage: "gearshape", value: .settings) {
                 AppSettingsView(initialPage: previewName?.components(separatedBy: "@").first?.replacingOccurrences(of: "-light", with: "") == "Appearance" ? .appearance : nil)
+                    .toolbar(.hidden, for: .tabBar)
             }
 
             Tab("Search", systemImage: "magnifyingglass", value: .search) {
                 let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
-                let matches = query.isEmpty ? games : games.filter { $0.matches(query) }
+                let matches = query.isEmpty ? allGames : allGames.filter { $0.matches(query) }
                 NavigationStack {
                     Group {
                         if matches.isEmpty {
@@ -1044,12 +1109,66 @@ private struct LibraryScreen: View {
                 }
                 .searchable(text: $filter, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "Title, developer or version")
                 .onAppear { searchPresented = true }
-            }
-
-            Tab("Import", systemImage: "plus", value: .importGame) {
-                EmptyView()
+                .toolbar(.hidden, for: .tabBar)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottomBar(wide: wide) }
+    }
+
+    private func bottomBar(wide: Bool) -> some View {
+        HStack(spacing: 18) {
+            HStack(spacing: 0) {
+                destination(.library, "Library", "books.vertical", wide: wide)
+                if insightsEnabled { destination(.insights, "Insights", "chart.bar.xaxis", wide: wide) }
+                destination(.settings, "Settings", "gearshape", wide: wide)
+                destination(.search, "Search", "magnifyingglass", wide: wide)
+            }
+            .padding(4)
+            .glassEffect(.regular, in: .capsule)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Navigation")
+
+            Button {
+                searchPresented = false
+                importing = true
+            } label: {
+                Image(systemName: "plus").font(.title3.bold())
+                    .frame(width: wide ? 48 : 56, height: wide ? 48 : 56)
+                    .foregroundStyle(ink)
+                    .background(amber, in: .circle)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Import Game")
+            .accessibilityIdentifier("importGameButton")
+            .disabled(session.isImporting)
+        }
+        .frame(maxWidth: 540)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func destination(_ tab: LibraryTab, _ label: String, _ icon: String, wide: Bool) -> some View {
+        let active = libraryTab == tab
+        return Button {
+            searchPresented = tab == .search
+            libraryTab = tab
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 18, weight: active ? .semibold : .regular))
+                if !wide && !dynamicType.isAccessibilitySize {
+                    Text(label).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.72)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: wide ? 44 : 48)
+            .foregroundStyle(active ? amber : cream)
+            .background(active ? amber.opacity(0.15) : .clear, in: .capsule)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var visibleHistory: PlayHistory {
@@ -1067,17 +1186,7 @@ private struct LibraryScreen: View {
     }
 
     @ViewBuilder private func gameActions(_ game: Novel) -> some View {
-        Button(game.isPinned == true ? "Unpin Favorite" : "Pin Favorite",
-               systemImage: game.isPinned == true ? "pin.slash" : "pin") {
-            Task {
-                if session.needsUnlock(game) {
-                    guard await session.authenticate("Change this game’s favorite status.") else { return }
-                }
-                guard !session.isImporting, var current = session.novels.first(where: { $0.id == game.id }) else { return }
-                current.isPinned = current.isPinned != true
-                session.update(current)
-            }
-        }
+        GameMarkActions(game: game, session: session)
         if allowLock || game.isLocked == true {
             Button(game.isLocked == true ? "Unlock Game" : "Lock Game", systemImage: "lock") {
                 changeProtection(game, hiding: false)
@@ -1112,47 +1221,59 @@ private struct LibraryScreen: View {
         }
     }
 
-    private func header(_ title: String, showsImport: Bool = false) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: ThemeSelection.shared.current == .boxOffice ? "ticket.fill" : "book.closed.fill")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(amber)
-                .frame(width: 32, height: 32)
-                .background(amber.opacity(0.12), in: .rect(cornerRadius: 8))
-                .accessibilityHidden(true)
-            Text("reniOS")
-                .font(ThemeSelection.shared.current == .standard ? .headline.monospaced().weight(.semibold) : .system(.title2, design: .serif).weight(.semibold))
-                .foregroundStyle(cream)
-            if showsImport && viewingHidden {
-                Button("Hidden Games", systemImage: "chevron.backward") { session.hiddenLibraryOpen = false; openedID = nil }
-            } else if !showsImport {
-                Rectangle()
-                    .fill(.primary.opacity(0.15))
-                    .frame(width: 1, height: 15)
+    private var filterPicker: some View {
+        Picker("Show Games", selection: $scope) {
+            ForEach(LibraryFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .frame(maxWidth: 420)
+    }
+
+    private func header(_ title: String, library: Bool = false, showFilters: Bool = false) -> some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 10) {
+                Image(systemName: "book.closed.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(amber)
+                    .frame(width: 32, height: 32)
+                    .background(amber.opacity(0.12), in: .rect(cornerRadius: 8))
                     .accessibilityHidden(true)
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
-            }
-            Spacer()
-            if session.isImporting {
-                ProgressView()
-                    .controlSize(.small)
-                    .accessibilityLabel("Importing")
-            }
-            if showsImport {
-                Menu {
-                    Picker("Sort By", selection: $sortKey) {
-                        ForEach(LibrarySort.allCases) { Text($0.label).tag($0.rawValue) }
-                    }
-                } label: {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 44, height: 44)
+                Text("reniOS")
+                    .font(ThemeSelection.shared.current == .standard ? .headline.monospaced().weight(.semibold) : .system(.title2, design: .serif).weight(.semibold))
+                    .foregroundStyle(cream)
+                if library && viewingHidden {
+                    Button("Hidden Games", systemImage: "chevron.backward") { session.hiddenLibraryOpen = false; openedID = nil }
+                } else if !library {
+                    Rectangle()
+                        .fill(.primary.opacity(0.15))
+                        .frame(width: 1, height: 15)
+                        .accessibilityHidden(true)
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityAddTraits(.isHeader)
                 }
-                .accessibilityLabel("Sort Library")
+                Spacer()
+                if session.isImporting {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Importing")
+                }
+                if showFilters && wideLayout && !viewingHidden { filterPicker }
+                if showFilters {
+                    Menu {
+                        Picker("Sort By", selection: $sortKey) {
+                            ForEach(LibrarySort.allCases) { Text($0.label).tag($0.rawValue) }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Sort Library")
+                }
             }
+            if showFilters && (!wideLayout || viewingHidden) { filterPicker }
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 9)
@@ -1438,7 +1559,7 @@ private struct LibraryScreen: View {
 
     private func gameVersions(_ game: Novel) -> some View {
         HStack(spacing: 7) {
-            if game.isPinned == true { Image(systemName: "pin.fill").accessibilityLabel("Favorite") }
+            GameMarks(game: game)
             if let version = game.gameVersion { Text(version).accessibilityLabel("Game version \(version)") }
             if let engine = game.detectedEngine {
                 Text("Ren’Py \(engine)").foregroundStyle(amber)
@@ -1477,7 +1598,7 @@ private struct LibraryScreen: View {
         }
         return ScrollView {
             VStack(alignment: .leading, spacing: 21) {
-                if showRecent, let feature = lastPlayed ?? games.first {
+                if showRecent, scope == .all, let feature = lastPlayed ?? games.first {
                     VStack(alignment: .leading, spacing: 8) {
                         if lastPlayed != nil {
                             Text("Last Played").font(.headline).accessibilityAddTraits(.isHeader)
@@ -1539,7 +1660,7 @@ private struct LibraryScreen: View {
                     .frame(width: 52, height: 37)
                     .clipShape(.rect(cornerRadius: 6))
             }
-            if game.isPinned == true { Image(systemName: "pin.fill").foregroundStyle(amber).accessibilityLabel("Favorite") }
+            GameMarks(game: game).foregroundStyle(amber)
             Text(game.title)
                 .font(.subheadline.weight(highlighted ? .semibold : .medium))
                 .lineLimit(2)
@@ -1583,34 +1704,21 @@ private struct LibraryScreen: View {
         .overlay { RoundedRectangle(cornerRadius: 19).strokeBorder(.white.opacity(0.16)).allowsHitTesting(false) }
     }
 
-    private var emptyLibrary: some View {
-        ZStack {
-            CoverArt(url: nil, tint: amber)
-            VStack(spacing: 12) {
-                Image(systemName: "books.vertical").font(.title2).foregroundStyle(amber)
-                Text("Your library is empty")
-                    .font(.system(.title2, design: .serif).weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                ViewThatFits {
-                    HStack(spacing: 8) { emptyActions }
-                    VStack(spacing: 8) { emptyActions }
-                }
+    private func emptyLibrary(filtered: Bool) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "books.vertical").font(.title2).foregroundStyle(amber)
+            Text(filtered ? scope.emptyMessage : LibraryFilter.all.emptyMessage)
+                .font(.system(.title2, design: .serif).weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            if filtered {
+                Button("Show All Games") { scope = .all }
+            } else {
+                Text("Tap + to import a game.").foregroundStyle(.secondary)
             }
-            .padding(20)
         }
-        .clipShape(.rect(cornerRadius: 19))
-        .padding(.horizontal, 20)
-        .frame(maxWidth: 760)
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    @ViewBuilder private var emptyActions: some View {
-        Button("Import Game", systemImage: "plus") {
-            searchPresented = false
-            importing = true
-        }
-        .buttonStyle(.glassProminent)
-        .disabled(session.isImporting)
     }
 
     private func showOptions(_ game: Novel, tab: GameTab = .overview) {
@@ -1795,8 +1903,6 @@ struct CoverArt: View {
             Group {
                 if let cover {
                     Image(uiImage: cover).resizable().scaledToFill()
-                } else if ThemeSelection.shared.current == .boxOffice {
-                    CinemaPoster()
                 } else if ThemeSelection.shared.current == .tide {
                     LibraryTheme.tideGradient
                 } else if let name = ThemeSelection.shared.current.artwork {
@@ -2088,6 +2194,8 @@ private struct NovelSheet: View {
             }
             Spacer()
             Menu {
+                GameMarkActions(game: novel, session: session)
+                Divider()
                 Button("Rename", systemImage: "pencil") {
                     newTitle = novel.title
                     renaming = true

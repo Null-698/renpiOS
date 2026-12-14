@@ -2,14 +2,14 @@ import SwiftUI
 import UIKit
 
 enum LibraryTheme: String, CaseIterable, Identifiable {
-    case standard, observatory, tide, boxOffice
+    case standard, observatory, tide, afterglow
     var id: Self { self }
     var title: String {
         switch self {
         case .standard: "Default"
         case .observatory: "Gilded Observatory"
         case .tide: "Midnight Tide"
-        case .boxOffice: "Box Office"
+        case .afterglow: "Afterglow"
         }
     }
     var artwork: String? {
@@ -17,7 +17,7 @@ enum LibraryTheme: String, CaseIterable, Identifiable {
         case .standard: nil
         case .observatory: "Observatory"
         case .tide: nil
-        case .boxOffice: nil
+        case .afterglow: "Afterglow"
         }
     }
 
@@ -37,7 +37,7 @@ enum LibraryTheme: String, CaseIterable, Identifiable {
         case .standard: Self.color(0x0c0e13, 0xf5f5f9)
         case .observatory: Self.color(0x21171c, 0xf7ede4)
         case .tide: Self.color(0x10152c, 0xeef1fc)
-        case .boxOffice: Self.color(0x161419, 0xf7f0e1)
+        case .afterglow: Self.color(0x141329, 0xf9f5ff)
         }
     }
     var surface: Color {
@@ -45,7 +45,7 @@ enum LibraryTheme: String, CaseIterable, Identifiable {
         case .standard: Color(uiColor: .secondarySystemGroupedBackground)
         case .observatory: Self.color(0x39282c, 0xfffaf3)
         case .tide: Self.color(0x232b49, 0xfafaff)
-        case .boxOffice: Self.color(0x2b2528, 0xfffbef)
+        case .afterglow: Self.color(0x262341, 0xfffbff)
         }
     }
     var highlight: Color {
@@ -53,7 +53,7 @@ enum LibraryTheme: String, CaseIterable, Identifiable {
         case .standard: Self.color(0xf5ba7a, 0x7b4823)
         case .observatory: Self.color(0xffbc91, 0x83401f)
         case .tide: Self.color(0x91f1c3, 0x146346)
-        case .boxOffice: Self.color(0xff9075, 0x9d2b1e)
+        case .afterglow: Self.color(0xffb5d9, 0x922a63)
         }
     }
     var lettering: Color {
@@ -61,7 +61,7 @@ enum LibraryTheme: String, CaseIterable, Identifiable {
         case .standard: Color.primary
         case .observatory: Self.color(0xffe8d6, 0x392329)
         case .tide: Self.color(0xdedbff, 0x29254d)
-        case .boxOffice: Self.color(0xfff0d4, 0x281d1a)
+        case .afterglow: Self.color(0xffeff9, 0x261c42)
         }
     }
 }
@@ -73,7 +73,8 @@ final class ThemeSelection {
         didSet { UserDefaults.standard.set(current.rawValue, forKey: "libraryTheme") }
     }
     private init() {
-        current = LibraryTheme(rawValue: UserDefaults.standard.string(forKey: "libraryTheme") ?? "") ?? .standard
+        let stored = UserDefaults.standard.string(forKey: "libraryTheme") ?? ""
+        current = stored == "boxOffice" ? .afterglow : LibraryTheme(rawValue: stored) ?? .standard
     }
 }
 
@@ -347,7 +348,7 @@ struct AppSettingsView: View {
         return Page.allCases.filter { page in
             let keywords: String
             switch page {
-            case .appearance: keywords = "custom themes gilded observatory midnight tide box office default dark light system accent color reset"
+            case .appearance: keywords = "custom themes gilded observatory midnight tide afterglow visual novel default dark light system accent color reset"
             case .insights: keywords = "enable disable tracking history streak play time"
             case .library: keywords = "show last played recent cover thumbnails layout grid list sort lock hide hidden privacy face id passcode"
             case .runtime: keywords = "renpy volume rollback console developer network memory skipping refresh dialogue fonts fullscreen global battery saver performance"
@@ -513,7 +514,7 @@ private struct SettingsPage: View {
             Section("Privacy") {
                 Toggle("Allow Locking Games", isOn: $allowLock)
                 Toggle("Allow Hiding Games", isOn: $allowHide)
-                Text("Hold a cover to lock or hide a game. Swipe down at the top of Library to open Hidden Games. Turning these options off keeps existing games protected.")
+                Text("Hold a game to pin it, add it to Favorites, lock it or hide it. Swipe down at the top of Library to open Hidden Games. Turning these options off keeps existing games protected.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         case .controls:
@@ -591,16 +592,7 @@ private struct ThemeGallery: View {
                         .frame(maxWidth: .infinity, minHeight: 130, alignment: .bottomLeading)
                         .background {
                             ZStack {
-                                if theme == .boxOffice {
-                                    Color(red: 0.48, green: 0.10, blue: 0.07)
-                                    HStack(spacing: 14) {
-                                        ForEach(0..<3, id: \.self) { _ in
-                                            Image(systemName: "ticket.fill").font(.system(size: 58))
-                                                .foregroundStyle(.white.opacity(0.76))
-                                                .rotationEffect(.degrees(-18))
-                                        }
-                                    }.offset(y: -16)
-                                } else if theme == .tide { LibraryTheme.tideGradient }
+                                if theme == .tide { LibraryTheme.tideGradient }
                                 else if let name = theme.artwork {
                                     Image(name).resizable().scaledToFill()
                                 } else {

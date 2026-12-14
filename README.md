@@ -25,9 +25,11 @@ Games and per-game saves are exposed in **Files → On My iPhone/iPad → reniOS
 
 ## Library and playback shortcuts
 
-Hold a game and choose **Pin Favorite** to keep it first under any sort order. Search accepts combinations of title, developer, game version and engine version. The game overview shows file sizes separately for the installation and for saves including backups. Import percentages refer to the current stage, measured by extracted bytes or files processed.
+Use the separate **+** button beside the bottom navigation to import a game. Hold a game or open its Options menu to **Pin to Top** or **Add to Favorites** independently. Games previously marked Pin Favorite retain both marks. Every theme supports All, Pinned, Favorites and Unplayed.
 
-Select **Settings → Appearance → Custom Themes → Box Office** for a cinema program. Filter tickets by All, Pinned or Unplayed. Tap a ticket for details or its play stub to launch. The featured poster moves beside the tickets in landscape. Library settings control whether covers and the featured poster appear.
+Search accepts combinations of title, developer, game version and engine version. The game overview shows file sizes separately for the installation and for saves including backups. Import percentages refer to the current stage, measured by extracted bytes or files processed.
+
+Select **Settings → Appearance → Custom Themes → Afterglow** for a visual novel title screen. Choose a game to display its dialogue panel, then tap Play or Options. The choices move beside the panel in landscape. Afterglow replaces Box Office automatically for anyone who used that theme.
 
 Under **Settings → In-Game Controls**, opt into keeping the screen awake or hiding controls after five seconds. Tap the ellipsis to bring them back. Drag controls separately in portrait and landscape. Reset Control Positions clears both layouts.
 

@@ -158,7 +158,7 @@ def configure_project(project, version):
     if count != 1:
         raise ValueError("Expected one upstream frameworks phase")
 
-    for index, name in enumerate(("reniOS.swift", "Library.swift", "Engine.swift", "APKTitle.swift", "Management.swift", "GameMetadata.swift", "CoverLookup.swift", "Insights.swift", "Settings.swift", "CoverBrowser.swift", "Runtime.c", "GameWorkbench.swift", "BoxOffice.swift"), 4):
+    for index, name in enumerate(("reniOS.swift", "Library.swift", "Engine.swift", "APKTitle.swift", "Management.swift", "GameMetadata.swift", "CoverLookup.swift", "Insights.swift", "Settings.swift", "CoverBrowser.swift", "Runtime.c", "GameWorkbench.swift", "Afterglow.swift"), 4):
         file_type = "sourcecode.c.c" if name.endswith(".c") else "sourcecode.swift"
         reference = f"B100000000000000000000{index:02d}"
         build = f"B100000000000000000001{index:02d}"
@@ -442,10 +442,10 @@ def prepare(version, cache, legacy_versions=()):
     if version == "8.6.0":
         plist["CFBundleIdentifier"] = BUNDLE_ID + ".preview"
     plist_path.write_bytes(plistlib.dumps(plist))
-    for picture in ("Observatory",):
+    for filename in ("Observatory.jpg", "Afterglow.png"):
+        picture = Path(filename).stem
         image_set = prototype / "Media.xcassets" / (picture + ".imageset")
         image_set.mkdir(exist_ok=True)
-        filename = picture + ".jpg"
         shutil.copyfile(ROOT / "Art" / filename, image_set / filename)
         (image_set / "Contents.json").write_text(json.dumps({
             "images": [{"filename": filename, "idiom": "universal"}],
