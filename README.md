@@ -4,7 +4,7 @@ A native Ren’Py library and player for iPhone and iPad. Requires iOS or iPadOS
 
 ## Builds
 
-Open **Actions → iOS builds** for one unsigned ARM64 IPA for iOS and iPadOS 26 or later. The app builds on Xcode 27. The default engine is the Ren’Py 8.6.0 prerelease (SDL3). The IPA also bundles pinned upstream Ren’Py runtimes for these releases.
+Open **Actions → iOS builds** for one unsigned ARM64 IPA for iOS and iPadOS 26 or later. GitHub Actions uses Intel macOS 26 runners with Xcode 26. The IPA filename and Settings show the workflow run number. The default engine is the Ren’Py 8.6.0 prerelease (SDL3). The IPA also bundles pinned upstream Ren’Py runtimes for these releases.
 
 | Python | Ren’Py |
 | --- | --- |
@@ -13,7 +13,7 @@ Open **Actions → iOS builds** for one unsigned ARM64 IPA for iOS and iPadOS 26
 | 3.12 | 8.4.1, 8.5.0, 8.5.2, 8.5.3, 8.6.0 prerelease |
  The IPA requires signing before installation.
 
-Each run also builds and tests an app on the iOS 27 simulator. The test job publishes keyboard screenshots and viewport measurements. GitHub-hosted Macs run every build, and CI checks the official SDK and Renios archives against pinned checksums.
+Each run also builds an x86_64 simulator app and captures launcher screenshots on iOS 26. GitHub-hosted Macs run every build, and CI checks the official SDK and Renios archives against pinned checksums.
 
 ## Library
 
@@ -36,10 +36,6 @@ Under **Settings → In-Game Controls**, opt into keeping the screen awake or hi
 **Battery Saver** in Ren’Py settings requests fewer screen updates and caps rendering at 30 fps on supported engines without raising lower limits. Override it for a single game under Patches. Changes apply on the next launch.
 
 When Restore would overwrite a save or persistent data, the Backups tab gains a **Before Restore** archive of the previous files. If the backup fails, the original files stay in place. Keep Existing Saves skips matches without creating a backup.
-
-## Keyboard regression
-
-The host keeps a Python interpreter for each engine it uses and clears the game state when playback ends. The iOS 27 simulator probe closes two distinct games launched with the same engine and switches between the newest and oldest bundled engines in one process. It checks the save directory, Close confirmation, and rotation on the default and 7.4.11 engines.
 
 ## Upstream components
 

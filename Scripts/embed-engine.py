@@ -1,5 +1,6 @@
 """Embed independently linked upstream Renios engines in the same app bundle."""
 import argparse
+import platform
 import plistlib
 from pathlib import Path
 import re
@@ -7,7 +8,7 @@ import subprocess
 
 SDK_SETTINGS = {
     "iphoneos": ("arm64-apple-ios26.0", "release"),
-    "iphonesimulator": ("arm64-apple-ios26.0-simulator", "debug"),
+    "iphonesimulator": (f"{platform.machine()}-apple-ios26.0-simulator", "debug"),
 }
 ENTRY_POINTS = ("renios_engine_play", "SDL_SetMainReady", "SDL_PushEvent", "renios_legacy_set_event_pump",
                 "renios_legacy_start_keyboard")
@@ -44,7 +45,8 @@ def embed(version, namespace, app, sdk):
         raise ValueError(f"Expected SDL2 in Ren’Py {version}")
     isolated = work / sdk / "libSDL2.a"
     isolated.parent.mkdir(parents=True, exist_ok=True)
-    arm_archive = isolated.with_name("SDL2-arm64.a")
+    arch = target.split("-", 1)[0]
+    thin_archive = isolated.with_name(f"SDL2-{arch}.a")
     source = archives / isolated.name
     # The 7.4.11 pack predates the Metal-backed UIKit renderer. The next
     # pinned SDL2 build preserves the engine ABI and uses the bundled ANGLE.
@@ -55,12 +57,14 @@ def embed(version, namespace, app, sdk):
             source = metal_sdl
             use_metal = True
     architectures = subprocess.check_output(["xcrun", "lipo", "-archs", str(source)], text=True).split()
+    if arch not in architectures:
+        raise ValueError(f"{source} is missing the {arch} slice for {sdk}")
     if len(architectures) > 1:
-        subprocess.run(["xcrun", "lipo", "-thin", "arm64", str(source), "-output", str(arm_archive)], check=True)
-        source = arm_archive
+        subprocess.run(["xcrun", "lipo", "-thin", arch, str(source), "-output", str(thin_archive)], check=True)
+        source = thin_archive
     isolate_sdl(source, isolated, namespace.encode("ascii"))
     subprocess.run(["xcrun", "ranlib", str(isolated)], check=True)
-    arm_archive.unlink(missing_ok=True)
+    thin_archive.unlink(missing_ok=True)
     ldflags = [str(isolated) if flag == "-lSDL2" else "-lc++" if flag == "-lstdc++" else flag for flag in ldflags]
     name = "RenPy" + version.replace(".", "_")
     framework = app / "Frameworks" / f"{name}.framework"

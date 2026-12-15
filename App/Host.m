@@ -290,7 +290,11 @@ int renios_play(const char *project, const char *saves, const char *engine, cons
         snprintf(types, sizeof(types), "%s@:@", @encode(BOOL));
         class_addMethod(controller, editingSelector, (IMP)allowGameKeyboardFocus, types);
     }
+#if defined(__x86_64__)
+    setenv("RENPY_PLATFORM", "ios-x86_64", 1);
+#else
     setenv("RENPY_PLATFORM", "ios-arm64", 1);
+#endif
     setenv("RENPY_DISABLE_FULLSCREEN", "1", 1);
     const char *hint = (RENIOS_SDL3 && !prefix) ? "SDL_ORIENTATIONS" : "SDL_IOS_ORIENTATIONS";
     const char *requestedOrientation = orientation[0] ? orientation : NULL;

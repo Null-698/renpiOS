@@ -15,8 +15,8 @@ concurrency:
 
 jobs:
   build:
-    name: Build reniOS with Xcode 27
-    runs-on: xcode-27
+    name: Build reniOS on Intel
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -44,11 +44,11 @@ jobs:
           name: reniOS-IPA-${{ github.run_number }}
           path: out/reniOS-build-${{ github.run_number }}-unsigned.ipa
           if-no-files-found: error
-      - name: Build the iOS 27 simulator app
+      - name: Build the iOS 26 simulator app
         run: |
           bash Scripts/build-simulator.sh
           ditto -c -k --keepParent .build/simulator/Build/Products/Debug-iphonesimulator/reniOS.app out/reniOS-simulator.zip
-      - name: Upload iOS 27 simulator app
+      - name: Upload iOS 26 simulator app
         uses: actions/upload-artifact@v4
         with:
           name: reniOS-simulator
@@ -56,9 +56,9 @@ jobs:
           if-no-files-found: error
 
   preview:
-    name: Launcher previews · iOS 27
+    name: Launcher previews · iOS 26
     needs: build
-    runs-on: xcode-27
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
@@ -70,18 +70,18 @@ jobs:
         continue-on-error: true
         run: |
           ditto -x -k out/reniOS-simulator.zip out
-          bash Scripts/simulator.sh 27 "$PWD/out/reniOS.app"
+          bash Scripts/simulator.sh 26 "$PWD/out/reniOS.app"
       - name: Upload launcher previews
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: launcher-previews-iOS-27
+          name: launcher-previews-iOS-26
           path: out/launcher-preview/*.png
           if-no-files-found: warn
       - name: Upload preview logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: launcher-preview-logs-iOS-27
+          name: launcher-preview-logs-iOS-26
           path: out/preview-logs/*.log
           if-no-files-found: ignore
