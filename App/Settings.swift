@@ -327,7 +327,7 @@ struct EngineSettingsSections: View {
 struct AppSettingsView: View {
     enum Page: String, CaseIterable, Identifiable, Hashable {
         case appearance = "Appearance", insights = "Insights", library = "Library"
-        case runtime = "Ren’Py", controls = "In-Game Controls", help = "Help"
+        case runtime = "Ren’Py", controls = "In-Game Controls", help = "Help", about = "About"
         var id: Self { self }
         var icon: String {
             switch self {
@@ -337,6 +337,7 @@ struct AppSettingsView: View {
             case .runtime: "slider.horizontal.3"
             case .controls: "gamecontroller"
             case .help: "questionmark.circle"
+            case .about: "info.circle"
             }
         }
     }
@@ -353,16 +354,12 @@ struct AppSettingsView: View {
             case .library: keywords = "show last played recent cover thumbnails layout grid list sort lock hide hidden privacy face id passcode"
             case .runtime: keywords = "renpy volume rollback console developer network memory skipping refresh dialogue fonts fullscreen global battery saver performance"
             case .controls: keywords = "opacity transparency horizontal vertical row separate buttons drag reset auto hide sleep awake"
+            case .about: keywords = "renios version build number renpy engine"
             case .help: keywords = "guide import apk windows zip diagnostics crash saves mods backups patches"
             }
             let terms = page.rawValue + " " + keywords
             return words.allSatisfy { terms.localizedStandardContains(String($0)) }
         }
-    }
-
-    private var buildLabel: String {
-        let build = Bundle.main.object(forInfoDictionaryKey: "ReniosBuildNumber") as? String
-        return build.map { "Build \($0)" } ?? "Local build"
     }
 
     @State private var path: [Page]
@@ -379,7 +376,6 @@ struct AppSettingsView: View {
                                 .textFieldStyle(.roundedBorder)
                         } else {
                             Text("Settings").font(.title3.weight(.semibold))
-                            Text(buildLabel).font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 4)
                         Button {
@@ -430,11 +426,6 @@ struct AppSettingsView: View {
             .overlay { if matchingPages.isEmpty { ContentUnavailableView.search(text: query) } }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search settings")
             .navigationTitle("Settings")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Text(buildLabel).font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: Page.self) { page in
                 SettingsPage(page: page)
@@ -562,6 +553,14 @@ private struct SettingsPage: View {
                     PlaybackVisibility(key: key)
                 }
             }
+        case .about:
+            let info = Bundle.main.infoDictionary
+            let build = info?["ReniosBuildNumber"] as? String ?? info?["CFBundleVersion"] as? String
+            Section("reniOS") {
+                LabeledContent("Version", value: info?["CFBundleShortVersionString"] as? String ?? "Unknown")
+                LabeledContent("Build", value: build ?? "Local")
+                LabeledContent("Default Ren’Py Engine", value: Session.engine)
+            }
         case .help: EmptyView()
         }
     }
@@ -635,7 +634,7 @@ private struct QuickGuide: View {
             Group {
                 Section("Bring Your Games") {
                     Label("Use a Ren’Py Android APK or a Windows game ZIP. Keep the game folder and its .rpa or .rpy files together.", systemImage: "square.and.arrow.down")
-                    Text("Choose Import Game with +. macOS game packages aren’t supported. reniOS identifies duplicates and offers to update matching games while keeping your saves.")
+                    Text("Tap + in the upper-right corner of Library to import a game. macOS game packages aren’t supported. reniOS identifies duplicates and offers to update matching games while keeping your saves.")
                 }
                 Section("Play Your Way") {
                     Text("Swipe between covers in landscape. Tap a cover for Play and Options. Portrait shows your library as a grid or list.")

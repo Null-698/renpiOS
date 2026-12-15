@@ -778,6 +778,7 @@ private struct LibraryScreen: View {
     let previewInsights: PlayHistory?
     let previewName: String?
     let previewLandscape: Bool
+    private let previewSettingsPage: AppSettingsView.Page?
     @AppStorage("appearance") private var appearance = "dark"
     @AppStorage("accentRed") private var accentRed = 0.96
     @AppStorage("accentGreen") private var accentGreen = 0.73
@@ -823,7 +824,13 @@ private struct LibraryScreen: View {
         let screen = previewName?.components(separatedBy: "@").first?.replacingOccurrences(of: "-light", with: "") ?? ""
         if screen == "Favorites" { _scope = State(initialValue: .favorites) }
         if screen == "landscape-pinned" { _scope = State(initialValue: .pinned) }
-        _libraryTab = State(initialValue: screen == "Settings" || screen == "landscape-settings" || screen == "Appearance" ? .settings : previewInsights == nil ? .library : .insights)
+        previewSettingsPage = switch screen {
+        case "Appearance": .appearance
+        case "About", "landscape-about": .about
+        default: nil
+        }
+        let settings = screen == "Settings" || screen == "landscape-settings" || previewSettingsPage != nil
+        _libraryTab = State(initialValue: settings ? .settings : previewInsights == nil ? .library : .insights)
         _selected = State(initialValue: previewTab != nil || screen == "landscape-options" ? session.novels.first : nil)
         _wideLayout = State(initialValue: previewLandscape)
         _selectedTab = State(initialValue: previewTab ?? .overview)
@@ -843,19 +850,11 @@ private struct LibraryScreen: View {
             let inlineGame = wide ? selected : nil
             let backdropGame = inlineGame ?? feature
             ZStack {
-                // TabView can draw non-scrolling children under a safe-area inset.
-                // Reserve the navigation row in the layout itself.
-                VStack(spacing: 0) {
-                    launcher(wide: wide, games: games, feature: feature, allGames: allGames)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    bottomBar(wide: wide)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .layoutPriority(1)
-                }
-                .opacity(inlineGame == nil ? 1 : 0)
-                .allowsHitTesting(inlineGame == nil)
-                .accessibilityHidden(inlineGame != nil)
-                .zIndex(0)
+                launcher(wide: wide, games: games, feature: feature, allGames: allGames)
+                    .opacity(inlineGame == nil ? 1 : 0)
+                    .allowsHitTesting(inlineGame == nil)
+                    .accessibilityHidden(inlineGame != nil)
+                    .zIndex(0)
                 if let inlineGame {
                     NovelSheet(novel: inlineGame, session: session, initialTab: selectedTab, namespace: optionsMotion,
                                close: closeOptions) { game in
@@ -1072,7 +1071,6 @@ private struct LibraryScreen: View {
                     }
                 }, isEnabled: wide || games.isEmpty)
                 .accessibilityAction(named: "Open Hidden Games") { Task { await openHidden() } }
-                .toolbar(.hidden, for: .tabBar)
             }
 
             if insightsEnabled {
@@ -1085,16 +1083,14 @@ private struct LibraryScreen: View {
                             .id(appearance)
                     }
                     .frame(maxHeight: .infinity, alignment: .top)
-                    .toolbar(.hidden, for: .tabBar)
                 }
             }
 
             Tab("Settings", systemImage: "gearshape", value: .settings) {
-                AppSettingsView(initialPage: previewName?.components(separatedBy: "@").first?.replacingOccurrences(of: "-light", with: "") == "Appearance" ? .appearance : nil)
-                    .toolbar(.hidden, for: .tabBar)
+                AppSettingsView(initialPage: previewSettingsPage)
             }
 
-            Tab("Search", systemImage: "magnifyingglass", value: .search) {
+            Tab("Search", systemImage: "magnifyingglass", value: .search, role: .search) {
                 let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
                 let matches = query.isEmpty ? allGames : allGames.filter { $0.matches(query) }
                 NavigationStack {
@@ -1117,65 +1113,8 @@ private struct LibraryScreen: View {
                 }
                 .searchable(text: $filter, isPresented: $searchPresented, placement: .navigationBarDrawer(displayMode: .always), prompt: "Title, developer or version")
                 .onAppear { searchPresented = true }
-                .toolbar(.hidden, for: .tabBar)
             }
         }
-    }
-
-    private func bottomBar(wide: Bool) -> some View {
-        HStack(spacing: 18) {
-            HStack(spacing: 0) {
-                destination(.library, "Library", "books.vertical", wide: wide)
-                if insightsEnabled { destination(.insights, "Insights", "chart.bar.xaxis", wide: wide) }
-                destination(.settings, "Settings", "gearshape", wide: wide)
-                destination(.search, "Search", "magnifyingglass", wide: wide)
-            }
-            .padding(4)
-            .glassEffect(.regular, in: .capsule)
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Navigation")
-
-            Button {
-                searchPresented = false
-                importing = true
-            } label: {
-                Image(systemName: "plus").font(.title3.bold())
-                    .frame(width: wide ? 48 : 56, height: wide ? 48 : 56)
-                    .foregroundStyle(ink)
-                    .background(amber, in: .circle)
-                    .contentShape(.circle)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Import Game")
-            .accessibilityIdentifier("importGameButton")
-            .disabled(session.isImporting)
-        }
-        .frame(maxWidth: 540)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity)
-    }
-
-    private func destination(_ tab: LibraryTab, _ label: String, _ icon: String, wide: Bool) -> some View {
-        let active = libraryTab == tab
-        return Button {
-            searchPresented = tab == .search
-            libraryTab = tab
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 18, weight: active ? .semibold : .regular))
-                if !wide && !dynamicType.isAccessibilitySize {
-                    Text(label).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.72)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: wide ? 44 : 48)
-            .foregroundStyle(active ? amber : cream)
-            .background(active ? amber.opacity(0.15) : .clear, in: .capsule)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private var visibleHistory: PlayHistory {
@@ -1278,6 +1217,18 @@ private struct LibraryScreen: View {
                             .frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Sort Library")
+                }
+                if library {
+                    Button("Import Game", systemImage: "plus") {
+                        searchPresented = false
+                        importing = true
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glassProminent)
+                    .buttonBorderShape(.circle)
+                    .controlSize(.large)
+                    .accessibilityIdentifier("importGameButton")
+                    .disabled(session.isImporting)
                 }
             }
             if showFilters && (!wideLayout || viewingHidden) { filterPicker }

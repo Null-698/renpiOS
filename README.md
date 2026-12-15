@@ -4,7 +4,7 @@ A native Ren’Py library and player for iPhone and iPad. Requires iOS or iPadOS
 
 ## Builds
 
-Open **Actions → iOS builds** for one unsigned ARM64 IPA for iOS and iPadOS 26 or later. GitHub Actions uses Intel macOS 26 runners with Xcode 26. The IPA filename and Settings show the workflow run number. The default engine is the Ren’Py 8.6.0 prerelease (SDL3). The IPA also bundles pinned upstream Ren’Py runtimes for these releases.
+Open **Actions → iOS builds** for one unsigned ARM64 IPA for iOS and iPadOS 26 or later. GitHub Actions uses Intel macOS 26 runners with Xcode 26. The IPA filename and **Settings → About** show the workflow run number. The default engine is the Ren’Py 8.6.0 prerelease (SDL3). The IPA also bundles pinned upstream Ren’Py runtimes for these releases.
 
 | Python | Ren’Py |
 | --- | --- |
@@ -13,7 +13,7 @@ Open **Actions → iOS builds** for one unsigned ARM64 IPA for iOS and iPadOS 26
 | 3.12 | 8.4.1, 8.5.0, 8.5.2, 8.5.3, 8.6.0 prerelease |
  The IPA requires signing before installation.
 
-Each run also builds an x86_64 simulator app and captures launcher screenshots on iOS 26. GitHub-hosted Macs run every build, and CI checks the official SDK and Renios archives against pinned checksums.
+The same Intel runner builds an x86_64 simulator app locally for iOS 26 screenshots. Only the device IPA, screenshots and preview logs are uploaded. GitHub-hosted Macs run every build, and CI checks the official SDK and Renios archives against pinned checksums.
 
 ## Library
 
@@ -25,7 +25,7 @@ Games and per-game saves are exposed in **Files → On My iPhone/iPad → reniOS
 
 ## Library and playback shortcuts
 
-Use the separate **+** button beside the bottom navigation to import a game. Hold a game or open its Options menu to **Pin to Top** or **Add to Favorites** independently. Games previously marked Pin Favorite retain both marks. Every theme supports All, Pinned, Favorites and Unplayed.
+Use the separate **+** button in the upper-right corner of Library to import a game. Hold a game or open its Options menu to **Pin to Top** or **Add to Favorites** independently. Games previously marked Pin Favorite retain both marks. Every theme supports All, Pinned, Favorites and Unplayed.
 
 Search accepts combinations of title, developer, game version and engine version. The game overview shows file sizes separately for the installation and for saves including backups. Import percentages refer to the current stage, measured by extracted bytes or files processed.
 

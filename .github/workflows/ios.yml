@@ -17,7 +17,7 @@ jobs:
   build:
     name: Build reniOS on Intel
     runs-on: macos-26-intel
-    timeout-minutes: 30
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v5
       - uses: actions/cache/restore@v4
@@ -44,33 +44,12 @@ jobs:
           name: reniOS-IPA-${{ github.run_number }}
           path: out/reniOS-build-${{ github.run_number }}-unsigned.ipa
           if-no-files-found: error
-      - name: Build the iOS 26 simulator app
-        run: |
-          bash Scripts/build-simulator.sh
-          ditto -c -k --keepParent .build/simulator/Build/Products/Debug-iphonesimulator/reniOS.app out/reniOS-simulator.zip
-      - name: Upload iOS 26 simulator app
-        uses: actions/upload-artifact@v4
-        with:
-          name: reniOS-simulator
-          path: out/reniOS-simulator.zip
-          if-no-files-found: error
-
-  preview:
-    name: Launcher previews · iOS 26
-    needs: build
-    runs-on: macos-26-intel
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v4
-        with:
-          name: reniOS-simulator
-          path: out
+      - name: Build the iOS 26 simulator app for previews
+        run: bash Scripts/build-simulator.sh
       - name: Capture launcher and management previews
         continue-on-error: true
-        run: |
-          ditto -x -k out/reniOS-simulator.zip out
-          bash Scripts/simulator.sh 26 "$PWD/out/reniOS.app"
+        timeout-minutes: 40
+        run: bash Scripts/simulator.sh 26 "$PWD/.build/simulator/Build/Products/Debug-iphonesimulator/reniOS.app"
       - name: Upload launcher previews
         if: always()
         uses: actions/upload-artifact@v4
