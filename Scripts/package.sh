@@ -14,5 +14,10 @@ staging=$(mktemp -d)
 trap 'rm -rf -- "$staging"' EXIT
 mkdir "$staging/Payload"
 ditto "$app" "$staging/Payload/reniOS.app"
-rm -f out/reniOS-unsigned.ipa
-ditto -c -k --keepParent "$staging/Payload" out/reniOS-unsigned.ipa
+build=${GITHUB_RUN_NUMBER:-Local}
+plist="$staging/Payload/reniOS.app/Info.plist"
+test "$(plutil -extract ReniosBuildNumber raw -o - "$plist")" = "$build"
+test "$(plutil -extract CFBundleVersion raw -o - "$plist")" = "${GITHUB_RUN_NUMBER:-1}"
+ipa="out/reniOS-build-$build-unsigned.ipa"
+ditto -c -k --keepParent "$staging/Payload" "$ipa"
+shasum -a 256 "$ipa"

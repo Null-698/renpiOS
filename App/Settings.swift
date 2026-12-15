@@ -360,6 +360,11 @@ struct AppSettingsView: View {
         }
     }
 
+    private var buildLabel: String {
+        let build = Bundle.main.object(forInfoDictionaryKey: "ReniosBuildNumber") as? String
+        return build.map { "Build \($0)" } ?? "Local build"
+    }
+
     @State private var path: [Page]
     init(initialPage: Page? = nil) { _path = State(initialValue: initialPage.map { [$0] } ?? []) }
 
@@ -374,6 +379,7 @@ struct AppSettingsView: View {
                                 .textFieldStyle(.roundedBorder)
                         } else {
                             Text("Settings").font(.title3.weight(.semibold))
+                            Text(buildLabel).font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 4)
                         Button {
@@ -424,6 +430,11 @@ struct AppSettingsView: View {
             .overlay { if matchingPages.isEmpty { ContentUnavailableView.search(text: query) } }
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search settings")
             .navigationTitle("Settings")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Text(buildLabel).font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: Page.self) { page in
                 SettingsPage(page: page)

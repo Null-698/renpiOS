@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
+import os
 import plistlib
 from pathlib import Path
 import re
@@ -405,8 +406,10 @@ def prepare(version, cache, legacy_versions=()):
     plist.update({
         "NSFaceIDUsageDescription": "Unlock your protected games and hidden library.",
         "CFBundleDisplayName": "reniOS",
-        "CFBundleShortVersionString": "0.1.0",
-        "CFBundleVersion": "1",
+        "CFBundleShortVersionString": "0.1.1",
+        "CFBundleVersion": os.environ.get("GITHUB_RUN_NUMBER", "1"),
+        # Keep the build label even if a signing tool rewrites CFBundleVersion.
+        "ReniosBuildNumber": os.environ.get("GITHUB_RUN_NUMBER", "Local"),
         "CFBundleDocumentTypes": [{
             "CFBundleTypeName": "Ren’Py archive",
             "LSHandlerRank": "Alternate",

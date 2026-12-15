@@ -41,8 +41,8 @@ jobs:
       - name: Upload iPhone IPA
         uses: actions/upload-artifact@v4
         with:
-          name: reniOS-IPA
-          path: out/reniOS-unsigned.ipa
+          name: reniOS-IPA-${{ github.run_number }}
+          path: out/reniOS-build-${{ github.run_number }}-unsigned.ipa
           if-no-files-found: error
       - name: Build the iOS 27 simulator app
         run: |
